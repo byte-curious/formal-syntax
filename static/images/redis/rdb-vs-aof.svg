@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 400" width="1440" height="800" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#444"/>
+    </marker>
+  </defs>
+  <rect width="720" height="400" fill="#ffffff"/>
+  <text x="20" y="35" font-size="18" font-weight="bold" fill="#212529">Two ways Redis saves data to disk</text>
+
+  <rect x="20" y="55" width="330" height="330" rx="12" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="2"/>
+  <text x="185" y="85" text-anchor="middle" font-size="17" font-weight="bold" fill="#1c7ed6">RDB (snapshots)</text>
+  <text x="185" y="108" text-anchor="middle" font-size="13" fill="#495057">A photo of memory every so often</text>
+
+  <rect x="190" y="163" width="100" height="24" fill="#ffc9c9"/>
+  <line x1="40" y1="175" x2="332" y2="175" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <circle cx="90" cy="175" r="9" fill="#1c7ed6"/>
+  <circle cx="190" cy="175" r="9" fill="#1c7ed6"/>
+  <text x="90" y="150" text-anchor="middle" font-size="12" fill="#212529">snapshot</text>
+  <text x="190" y="150" text-anchor="middle" font-size="12" fill="#212529">snapshot</text>
+  <line x1="282" y1="167" x2="298" y2="183" stroke="#c92a2a" stroke-width="3"/>
+  <line x1="298" y1="167" x2="282" y2="183" stroke="#c92a2a" stroke-width="3"/>
+  <text x="290" y="206" text-anchor="middle" font-size="12" font-weight="bold" fill="#c92a2a">crash</text>
+  <text x="235" y="206" text-anchor="middle" font-size="12" font-weight="bold" fill="#c92a2a">lost</text>
+
+  <text x="185" y="244" text-anchor="middle" font-size="13" fill="#495057">Saved every N seconds, if enough keys changed</text>
+  <rect x="40" y="255" width="290" height="50" rx="8" fill="#ffffff" stroke="#adb5bd" stroke-width="1.5"/>
+  <text x="185" y="285" text-anchor="middle" font-size="14" fill="#212529">dump.rdb (one compact file)</text>
+  <text x="40" y="332" font-size="13" fill="#2b8a3e">+ Small file, fast restart</text>
+  <text x="40" y="354" font-size="13" fill="#c92a2a">- Can lose minutes of data</text>
+
+  <rect x="370" y="55" width="330" height="330" rx="12" fill="#fff5f5" stroke="#d82c20" stroke-width="2"/>
+  <text x="535" y="85" text-anchor="middle" font-size="17" font-weight="bold" fill="#d82c20">AOF (append-only file)</text>
+  <text x="535" y="108" text-anchor="middle" font-size="13" fill="#495057">A diary of every write command</text>
+
+  <rect x="420" y="118" width="230" height="24" rx="4" fill="#ffffff" stroke="#adb5bd"/>
+  <text x="435" y="135" font-size="13" font-family="monospace" fill="#212529">SET promo SAVE20</text>
+  <rect x="420" y="146" width="230" height="24" rx="4" fill="#ffffff" stroke="#adb5bd"/>
+  <text x="435" y="163" font-size="13" font-family="monospace" fill="#212529">INCR page:views</text>
+  <rect x="420" y="174" width="230" height="24" rx="4" fill="#ffffff" stroke="#adb5bd"/>
+  <text x="435" y="191" font-size="13" font-family="monospace" fill="#212529">ZADD leaderboard 100 ada</text>
+  <rect x="420" y="202" width="230" height="24" rx="4" fill="#ffffff" stroke="#d82c20" stroke-dasharray="5 3"/>
+  <text x="535" y="219" text-anchor="middle" font-size="12" fill="#868e96">next write is added here</text>
+
+  <text x="535" y="244" text-anchor="middle" font-size="13" fill="#495057">Flushed to disk every second (default)</text>
+  <rect x="390" y="255" width="290" height="50" rx="8" fill="#ffffff" stroke="#adb5bd" stroke-width="1.5"/>
+  <text x="535" y="285" text-anchor="middle" font-size="14" fill="#212529">appendonlydir/ (log files)</text>
+  <text x="390" y="332" font-size="13" fill="#2b8a3e">+ Loses at most ~1 second</text>
+  <text x="390" y="354" font-size="13" fill="#c92a2a">- Bigger files, slower restart</text>
+</svg>

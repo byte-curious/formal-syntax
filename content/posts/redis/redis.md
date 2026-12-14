@@ -632,3 +632,545 @@ curl -s localhost:3000/products/1                 # fresh price, source: databas
 
 Between the TTL and the explicit delete, we've got a solid and simple caching setup. Is it perfect? No. Cache invalidation never is. But it's the version most real apps start with.
 
+## Feature 2: Rate limiter
+
+Picture a nightclub with a bouncer who has one rule: five entries per person every ten seconds. Try a sixth and you get a polite but firm "not tonight". That's a **rate limiter** (a guard that caps how many requests one client can make in a given time).
+
+Why bother? A buggy script stuck in a loop, someone guessing passwords, or a bot scraping your site can all hammer your API until it falls over. A rate limiter stops them at the door.
+
+Here's the plan, called a **fixed window** (a time slot, like 10 seconds, with a request counter that resets when the slot ends):
+
+![Rate limiter flow](/images/redis/rate-limiter-flow.png)
+
+1. Each client (identified by IP address) gets a counter key like `rate:{ip}`.
+2. Every request adds 1 to that counter.
+3. The first request of a window also starts a 10-second timer on the key.
+4. If the counter goes over 5, we reply with `429` (the standard HTTP status code for "Too Many Requests").
+5. When the timer runs out, Redis deletes the key and the client starts fresh.
+
+You already know both ingredients from earlier: `INCR` from Section 3 and expiry from Section 4.
+
+### Why not just GET, add 1, and SET?
+
+You could write it the "obvious" way:
+
+```js
+// ❌ Don't do this
+const count = Number(await redis.get(key)) || 0;
+await redis.set(key, count + 1);
+```
+
+It looks fine, until two requests arrive at the same moment. Both read `3`, both write `4`, and one request vanishes from the count. That's a **race condition** (a bug where the result depends on which of two simultaneous operations wins). A clever attacker could sneak well past your limit.
+
+`INCR` fixes this. It reads, adds, and saves in **one atomic step**, so Redis counts every request. This is the payoff of that single-thread story from Section 1.
+
+### The middleware
+
+We'll write this as **middleware** (a function that sits between the request and your route, and can approve or reject the request before the route ever runs).
+
+Create `ratelimit.js`:
+
+```js
+import { redis } from "./redis.js";
+
+const LIMIT = 5;            // max requests...
+const WINDOW_SECONDS = 10;  // ...per this many seconds
+
+export async function rateLimiter(req, res, next) {
+  const key = `rate:${req.ip}`;
+
+  try {
+    // MULTI groups commands into one transaction (a bundle that runs
+    // together, with nothing else squeezed in between them)
+    const results = await redis
+      .multi()
+      .incr(key)                         // count this request
+      .expire(key, WINDOW_SECONDS, "NX") // start the timer only if none exists
+      .ttl(key)                          // how many seconds are left?
+      .exec();
+
+    const count = results[0][1]; // each result is [error, value]
+    const ttl = results[2][1];
+
+    res.set({
+      "X-RateLimit-Limit": LIMIT,
+      "X-RateLimit-Remaining": Math.max(0, LIMIT - count),
+    });
+
+    if (count > LIMIT) {
+      res.set("Retry-After", ttl);
+      return res.status(429).json({
+        error: "Too many requests. Take a breath.",
+        retryAfterSeconds: ttl,
+      });
+    }
+
+    next(); // under the limit, let the request through
+  } catch (err) {
+    // If Redis is down, let requests through instead of blocking everyone.
+    // This is called "failing open".
+    console.error("Rate limiter error:", err.message);
+    next();
+  }
+}
+```
+
+A few things worth explaining:
+
+- **`NX`** means "only if it doesn't exist". So `EXPIRE ... NX` starts the timer on the first request, and later requests don't keep resetting it. Without `NX`, a steady client would extend its own window forever.
+- Why `INCR` and `EXPIRE` in a `MULTI` instead of two separate calls? If the server crashed between them, the key would exist without a timer, and that client would be blocked **forever**. Bundled together, both run or neither does.
+- **Headers** (extra labels attached to a response) like `X-RateLimit-Remaining` and `Retry-After` tell well-behaved clients how many tries they have left and when to come back.
+- **Failing open** is a design choice: if Redis dies, we'd rather let traffic through than take the whole API down. For a login endpoint you might choose the opposite and fail closed.
+
+`NX` for `EXPIRE` needs Redis 7.0 or newer, which is what our Docker image already runs.
+
+### Plug it in
+
+In `server.js`, import it and register it **before** your routes, so every request passes the bouncer first:
+
+```js
+import { rateLimiter } from "./ratelimit.js";
+
+app.use(express.json());
+app.use(rateLimiter); // 👈 new: runs before every route below
+```
+
+### Try it
+
+Restart the server and fire 7 requests in a row (this loop works in bash and zsh):
+
+```bash
+for i in {1..7}; do curl -s -o /dev/null -w "request $i: %{http_code}\n" localhost:3000/products/1; done
+```
+
+```
+request 1: 200
+request 2: 200
+request 3: 200
+request 4: 200
+request 5: 200
+request 6: 429
+request 7: 429
+```
+
+Five pass, then the bouncer steps in. See the full response of a blocked request:
+
+```bash
+curl -i localhost:3000/products/1
+```
+
+You'll see `HTTP/1.1 429 Too Many Requests`, a `Retry-After` header, and our JSON message. Wait 10 seconds, try again, and you're back in.
+
+Peek inside Redis while you're blocked:
+
+```
+127.0.0.1:6379> KEYS rate:*
+1) "rate:::1"
+127.0.0.1:6379> GET "rate:::1"
+"8"
+127.0.0.1:6379> TTL "rate:::1"
+(integer) 6
+```
+
+Your key may look like `rate:::1` or `rate:::ffff:127.0.0.1`, depending on your machine. Those colons are just an **IPv6** address (the newer style of IP address). One small warning: `KEYS` scans everything, which is fine for a tiny demo but a bad idea on a big production server.
+
+### Where this simple version falls short
+
+I'd be lying if I called it perfect:
+
+- **Burst at the edges:** a client can send 5 requests at the very end of one window and 5 more at the start of the next, so 10 requests in a couple of seconds. Fixing that needs a **sliding window** (a window that moves with time instead of snapping to fixed slots), which you can build with the sorted sets from Section 3.
+- **Behind a proxy:** if your app sits behind something like Nginx or a cloud load balancer (a server that spreads traffic across machines), `req.ip` will be the proxy's address, so everyone shares one counter. In Express you fix that with `app.set("trust proxy", 1)`.
+
+For a first rate limiter, though, ten lines of Redis got us surprisingly far.
+
+## Feature 3: Leaderboard
+
+Every game, quiz app, and coding contest has one: a live ranking of the top players. It sounds easy until you try it with a normal database. Every time a score changes, you'd need to re-sort potentially millions of rows (records) just to answer "who's in the top 10?". Slow, and a little painful.
+
+This is exactly what the **sorted set** from Section 3 was built for. Redis keeps the players ordered by score the whole time, so asking for the top 10 is cheap. Under the hood, adding or updating a player costs **O(log N)** (a way of saying it barely slows down as the data grows, so 1 million players is only a bit slower than 1,000).
+
+We'll build three endpoints:
+
+| Endpoint | What it does | Redis command |
+|---|---|---|
+| `POST /scores` | Add points to a player | `ZINCRBY` |
+| `GET /leaderboard` | Show the top players | `ZREVRANGE ... WITHSCORES` |
+| `GET /leaderboard/:player` | Show one player's rank and score | `ZREVRANK` + `ZSCORE` |
+
+All of them use a single key called `leaderboard`.
+
+### Adding points
+
+Add this to `server.js`, above `app.listen`:
+
+```js
+const LEADERBOARD_KEY = "leaderboard";
+
+app.post("/scores", async (req, res) => {
+  const { player, points } = req.body;
+
+  // Basic input check (a real app would validate more)
+  if (typeof player !== "string" || !player.trim() || !Number.isFinite(points)) {
+    return res
+      .status(400)
+      .json({ error: "Send a player (string) and points (number)" });
+  }
+
+  // ZINCRBY adds points, and creates the player if they don't exist yet
+  const newScore = await redis.zincrby(LEADERBOARD_KEY, points, player.trim());
+  res.json({ player: player.trim(), score: Number(newScore) });
+});
+```
+
+`ZINCRBY` is doing a lot of quiet work here. If the player is new, Redis creates them with that score. If they already exist, Redis adds the points. And since it's atomic, two players scoring at the same instant can't overwrite each other. No "read the old score, add, save" dance, which, as we learned in the rate limiter, is a race condition waiting to happen.
+
+### Showing the top players
+
+```js
+app.get("/leaderboard", async (req, res) => {
+  // Default to the top 10, and never allow more than 100
+  const limit = Math.min(Number(req.query.limit) || 10, 100);
+
+  // Returns a flat array: [player1, score1, player2, score2, ...]
+  const raw = await redis.zrevrange(LEADERBOARD_KEY, 0, limit - 1, "WITHSCORES");
+
+  const leaderboard = [];
+  for (let i = 0; i < raw.length; i += 2) {
+    leaderboard.push({
+      rank: i / 2 + 1,
+      player: raw[i],
+      score: Number(raw[i + 1]),
+    });
+  }
+
+  res.json(leaderboard);
+});
+```
+
+Redis hands the result back as one flat list, alternating player and score (the same shape you saw in `redis-cli`). The loop just walks through it two items at a time and turns each pair into a nice object. `0` to `limit - 1` is the range of positions we want, so `0` to `9` gives the top 10.
+
+### Finding one player's rank
+
+```js
+app.get("/leaderboard/:player", async (req, res) => {
+  const { player } = req.params;
+
+  const [rank, score] = await Promise.all([
+    redis.zrevrank(LEADERBOARD_KEY, player),
+    redis.zscore(LEADERBOARD_KEY, player),
+  ]);
+
+  if (rank === null) {
+    return res.status(404).json({ error: "Player not found" });
+  }
+
+  // Redis ranks start at 0, humans start at 1
+  res.json({ player, rank: rank + 1, score: Number(score) });
+});
+```
+
+- `ZREVRANK` returns the position counting from the highest score. Position `0` means first place, so we add 1 for humans.
+- `ZSCORE` returns the player's score.
+- `Promise.all` (a JavaScript tool that runs several async tasks at the same time and waits for all of them) fires both Redis calls together instead of one after the other.
+- If the player doesn't exist, both commands return `null`, and we answer with a 404.
+
+### Try it
+
+Restart the server and add some players:
+
+```bash
+curl -s -X POST localhost:3000/scores -H "Content-Type: application/json" -d '{"player":"ada","points":100}'
+curl -s -X POST localhost:3000/scores -H "Content-Type: application/json" -d '{"player":"linus","points":250}'
+curl -s -X POST localhost:3000/scores -H "Content-Type: application/json" -d '{"player":"grace","points":180}'
+```
+
+**Wait, why did my third request get blocked?** That's our own bouncer from the last feature doing its job. Five requests per ten seconds applies to *every* route, including the ones we're testing with. Wait 10 seconds between batches, or temporarily raise `LIMIT` in `ratelimit.js` while you experiment. Yes, we built a wall and then walked into it. Classic.
+
+Now view the leaderboard:
+
+```bash
+curl -s localhost:3000/leaderboard
+```
+
+```json
+[
+  { "rank": 1, "player": "linus", "score": 250 },
+  { "rank": 2, "player": "grace", "score": 180 },
+  { "rank": 3, "player": "ada", "score": 100 }
+]
+```
+
+Give Ada a big win and check where she lands:
+
+```bash
+curl -s -X POST localhost:3000/scores -H "Content-Type: application/json" -d '{"player":"ada","points":200}'
+curl -s localhost:3000/leaderboard/ada
+```
+
+```json
+{ "player": "ada", "rank": 1, "score": 300 }
+```
+
+Ada jumped from third to first, and we never wrote a single line of sorting code. Redis re-ordered everything the moment her score changed.
+
+Peek inside Redis to confirm:
+
+```
+127.0.0.1:6379> ZREVRANGE leaderboard 0 -1 WITHSCORES
+1) "ada"
+2) "300"
+3) "linus"
+4) "250"
+5) "grace"
+6) "180"
+```
+
+One small detail: if two players have exactly the same score, Redis breaks the tie alphabetically. If you need "whoever got there first wins", you'd have to encode the time into the score, which is a fun puzzle for another day.
+
+### Our finished project
+
+Take a step back. In about 100 lines of code and one Redis server, we built:
+
+- A **cache** that made a 500 ms endpoint answer in a few milliseconds
+- A **rate limiter** that stops spammers without breaking a sweat
+- A **leaderboard** that stays sorted on its own
+
+Three different features, and Redis handled all of them with the same handful of commands you learned in Sections 3 and 4. That's the real superpower: it's not one trick, it's a small toolbox that fits a surprising number of problems.
+
+## Persistence: will my data survive a crash?
+
+Back in Section 1, I told you that data in RAM can vanish if the server crashes. RAM has the memory of a goldfish when the power goes out. So how do people trust Redis with anything important?
+
+The answer is **persistence** (saving your in-memory data to disk, so it can be loaded back after a restart or crash). Redis gives you two ways to do it, and you can use either one, both, or neither.
+
+![RDB vs AOF](/images/redis/rdb-vs-aof.png)
+
+### Option 1: RDB (snapshots)
+
+**RDB** (Redis Database file) takes a **snapshot** (a full copy of everything in memory at one moment) and writes it to a single file called `dump.rdb`. Think of it as taking a photo of your desk every now and then.
+
+When does it take the photo? By **rules** like "if at least 100 keys changed in the last 5 minutes". You can see yours with:
+
+```
+127.0.0.1:6379> CONFIG GET save
+```
+
+In recent Redis versions the defaults are roughly: snapshot if 1 key changed in the last hour, 100 in 5 minutes, or 10,000 in 1 minute.
+
+You can also trigger one yourself:
+
+```
+127.0.0.1:6379> BGSAVE
+Background saving started
+```
+
+`BGSAVE` (background save) makes Redis **fork** (create a copy of its own running process) and lets the copy write the file while the original keeps serving requests. There's also a plain `SAVE` command, but it freezes Redis until it finishes, so please never run it on a busy server unless you enjoy angry users.
+
+- **Good:** the file is small and compact, restarts are fast, and it's perfect for backups.
+- **Bad:** if Redis crashes between two snapshots, everything written since the last photo is gone. That could be minutes of data.
+
+### Option 2: AOF (append-only file)
+
+**AOF** (Append Only File) takes the opposite approach. Instead of photos, it keeps a **diary**: every command that changes data (`SET`, `INCR`, `ZADD`...) gets written at the end of a log file. On restart, Redis simply replays the diary from top to bottom and rebuilds everything.
+
+AOF is **off by default**, and you turn it on with `appendonly yes`. How safe it is depends on one setting, `appendfsync`. (`fsync` is the operating system call that forces data to really be written to the physical disk, because normally the OS likes to keep it in a temporary buffer first.)
+
+| `appendfsync` | What happens | Worst case on crash |
+|---|---|---|
+| `always` | Flush to disk after every command | Almost nothing lost, but slowest |
+| `everysec` (default) | Flush once per second | About 1 second of writes |
+| `no` | Let the OS decide when | Possibly many seconds |
+
+Most people stay on `everysec`: a good balance between safety and speed.
+
+One problem: a diary that never stops growing gets silly. If you ran `INCR counter` a million times, the log has a million lines, when one `SET counter 1000000` would say the same thing. So Redis occasionally does an **AOF rewrite** (rebuilding the log in the background, in its shortest possible form). It happens automatically, so you can mostly ignore it.
+
+- **Good:** you lose at most about a second of data.
+- **Bad:** the files are bigger, and restarts are slower because Redis has to replay the log.
+
+### So which one should I use?
+
+| | RDB | AOF |
+|---|---|---|
+| Data you might lose | Minutes | ~1 second |
+| File size | Small | Larger |
+| Restart speed | Fast | Slower |
+| Best for | Backups, tolerable loss | Data you really care about |
+
+My rule of thumb:
+
+- **Using Redis only as a cache?** You may not need persistence at all. If the cache disappears, your app just refills it from the database (cache-aside, remember?). A cold cache is annoying, not a disaster.
+- **Storing data you can't recreate** (sessions, queues, leaderboards)? Turn on **both**. When both are on, Redis uses the AOF on restart, because it's the more complete one.
+
+One more thing: persistence is **not a backup**. If the disk dies, so does the file. Copy `dump.rdb` somewhere else on a schedule.
+
+### Try it: watch data survive
+
+Let's prove it. We'll recreate our container with AOF on and a **volume** (a storage area managed by Docker that lives outside the container, so it survives when the container is deleted).
+
+First, remove the old container. This wipes the demo data from earlier, which is fine:
+
+```bash
+docker rm -f redis-demo
+docker run -d --name redis-demo -p 6379:6379 \
+  -v redis-data:/data \
+  redis:7 redis-server --appendonly yes
+```
+
+- `-v redis-data:/data` connects a volume named `redis-data` to `/data`, the folder where Redis keeps its files.
+- `redis-server --appendonly yes` starts Redis with the AOF switched on.
+
+Check it's really on, then save something:
+
+```bash
+docker exec -it redis-demo redis-cli INFO persistence | grep aof_enabled
+# aof_enabled:1
+
+docker exec -it redis-demo redis-cli SET survivor "still here"
+# OK
+```
+
+Now destroy the container completely and build a new one on the same volume:
+
+```bash
+docker stop redis-demo
+docker rm redis-demo
+docker run -d --name redis-demo -p 6379:6379 \
+  -v redis-data:/data \
+  redis:7 redis-server --appendonly yes
+
+docker exec -it redis-demo redis-cli GET survivor
+# "still here"
+```
+
+A brand new Redis, and the data walked right back in. 
+
+I used `docker stop` (a polite shutdown, where Redis saves everything before exiting) on purpose. If you had pulled the plug with a hard kill within a second of that `SET`, the key could have been lost, which is exactly the `everysec` trade-off from the table above. Convenient little demo of the theory.
+
+## When to use Redis (and when not to)
+
+Redis is great, but it's not a hammer for every nail. After building the demo, here's how I decide.
+
+### Good fits
+
+- **Caching:** expensive queries or slow API calls that get read far more often than they change.
+- **Counters and rate limits:** anything that goes "add 1, check the number, fast".
+- **Leaderboards and rankings:** sorted sets were made for this.
+- **Sessions:** short-lived data that many servers need to share.
+- **Queues and real-time messaging:** lists, streams, and Pub/Sub.
+- **Temporary data:** OTPs, tokens, "seen this already" checks. TTL does the cleanup for you.
+
+### Bad fits
+
+- **Your only database for important data.** Redis can persist (Section 6), but it's not built for complex queries, relationships between records, or huge datasets.
+- **Big data.** RAM is expensive, so storing terabytes of old logs in Redis will hurt your wallet.
+- **Anything that needs "find all users where age > 25 and city = London".** Redis looks things up by key, not by searching through contents. For that, a normal database is the right tool.
+
+If you remember one sentence from this post, make it this: **Redis is the desk, not the library.** Put in it what you need fast, and keep the rest on the shelves.
+
+## Pitfalls I wish someone had told me
+
+### 1. Memory is not infinite
+
+By default, Redis will keep accepting data until your machine runs out of RAM, and then the operating system may kill it. Not fun. You can set a cap with **maxmemory** (the most RAM Redis is allowed to use) and decide what happens when it fills up with an **eviction policy** (the rule for which keys get thrown out to make room):
+
+```
+127.0.0.1:6379> CONFIG SET maxmemory 100mb
+OK
+127.0.0.1:6379> CONFIG SET maxmemory-policy allkeys-lru
+OK
+```
+
+| Policy | What it does when memory is full |
+|---|---|
+| `noeviction` (default) | Refuses new writes and returns errors |
+| `allkeys-lru` | Deletes the **least recently used** keys (the ones nobody has touched for the longest time) |
+| `allkeys-lfu` | Deletes the **least frequently used** keys |
+| `volatile-lru` | Same as LRU, but only among keys that have a TTL |
+| `volatile-ttl` | Deletes keys that are closest to expiring first |
+
+For a **pure cache**, `allkeys-lru` is the usual choice: old data makes room for fresh data automatically. But careful. If you also store things you can't lose (like a leaderboard) in the same Redis, an eviction policy can delete them too. Use separate Redis instances for cache data and real data, or use a `volatile-*` policy and give only your cache keys a TTL.
+
+### 2. Never run `KEYS *` on a real server
+
+Remember `KEYS rate:*` from the rate limiter? It checks **every single key**, and since Redis runs commands one at a time (Section 1), everyone else waits until it finishes. On a database with millions of keys, that's a traffic jam. The safe alternative is `SCAN`, which walks through the keys in small batches:
+
+```
+127.0.0.1:6379> SCAN 0 MATCH rate:* COUNT 100
+1) "0"
+2) 1) "rate:::1"
+```
+
+The first number is a **cursor** (a bookmark that says where to continue). `0` means "start", and when Redis returns `0` again, you've seen everything. Other commands that can freeze Redis the same way: `FLUSHALL` on a huge dataset, and anything that works on a giant list or set in one go.
+
+### 3. Huge values and "hot keys"
+
+Single-threaded also means one slow command slows everyone. Storing a 50 MB blob in one key, or fetching a list with a million items at once, will block other clients. Keep values small, and break big things into smaller pieces.
+
+### 4. The cache stampede
+
+Imagine your most popular product page is cached with a 60-second TTL. The moment it expires, hundreds of requests arrive together, all see a cache miss, and all hit your database at once. That's a **cache stampede** (a crowd of requests rushing the database the instant a popular key expires). Two simple defences:
+
+- Add **jitter** (a small random amount) to your TTLs, like `60 + Math.floor(Math.random() * 10)`, so keys don't all expire together.
+- For truly hot keys, let only one request rebuild the cache while the others wait or use slightly old data.
+
+### 5. Don't leave the door open
+
+Redis's default setup is made for development, and it has **no password**. If you expose port 6379 to the internet, strangers can read your data, wipe it, or worse. This has happened to a lot of people. So:
+
+- Don't publish the port to the public internet. Keep Redis on a private network.
+- Set a password with `requirepass` (or, in Redis 6 and above, use **ACLs**, access control lists that give different users different permissions).
+- On a managed service, make sure authentication and encryption are turned on.
+
+Our Docker setup used `-p 6379:6379` for convenience on your own laptop. For anything public, don't copy it as it is.
+
+## Recap
+
+Let's zoom out. We started with "what even is Redis?" and ended up with a working API. Here's what we covered:
+
+| Section | Big idea |
+|---|---|
+| What is Redis | An in-memory data store that sits in front of your database |
+| Setup | Docker + `redis-cli` and your first `SET` / `GET` |
+| Data types | Strings, hashes, lists, sets, and sorted sets |
+| TTL | Keys can expire on their own |
+| Project | Caching, a rate limiter, and a leaderboard |
+| Persistence | RDB snapshots and the AOF diary |
+| Trade-offs | Memory limits, eviction, and not leaving the door open |
+
+And here's a cheat sheet to bookmark:
+
+| I want to... | Use |
+|---|---|
+| Store or read a simple value | `SET` / `GET` |
+| Count things safely | `INCR` |
+| Store an object with fields | `HSET` / `HGETALL` |
+| Make a queue | `RPUSH` + `LPOP` |
+| Keep unique items | `SADD` / `SISMEMBER` |
+| Rank things by score | `ZADD` / `ZREVRANGE` |
+| Make a key expire | `SET ... EX` / `EXPIRE` |
+| Check time left | `TTL` |
+| Browse keys safely | `SCAN` (not `KEYS`) |
+
+## Where to go next
+
+You now know enough Redis to be dangerous (in a good way). Here are the next things I'd explore, roughly in this order:
+
+1. **Pub/Sub** (publish/subscribe, where one program broadcasts messages and others listen): the simplest way to do real-time features like chat or notifications.
+2. **Streams:** like a list, but built for event logs and reliable message processing, where multiple workers can share the load.
+3. **Job queues:** tools like **BullMQ** (a Node.js library for background jobs, built on Redis) give you retries, delays, and scheduling without reinventing them.
+4. **Redis in production:** for real traffic you'll meet **replication** (copies of your data on other servers for safety and read speed), **Sentinel** (an automatic failover watcher that promotes a copy when the main server dies), and **Cluster** (splitting data across several servers when one isn't enough). Or skip running it yourself and use a managed service from a cloud provider.
+5. **Sliding-window rate limiting:** remember the weakness of our fixed window? Try building the better version with sorted sets.
+
+The official documentation at [redis.io/docs](https://redis.io/docs) is genuinely good, and the **Redis University** courses are free if you like structured learning.
+
+## Final thoughts
+
+When I first heard about Redis, I thought it was some scary infrastructure thing for big companies. Turns out it's a dictionary with superpowers, and you can run it with one Docker command. Most of the "magic" is just a few commands, used in the right place.
+
+So go build something. Cache a slow endpoint, rate-limit your side project, or make a leaderboard for a game with three players, all of whom are you. If it breaks, that's how you learn it. If it works, that's even better.
+
+Thanks for reading. If this helped, share it with the friend who still thinks Redis is a type of dinosaur.
+
+*The complete code for this post is on GitHub: [link to your repo].*
+
