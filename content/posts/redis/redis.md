@@ -196,7 +196,7 @@ Setup done. From here on, everything we do is just commands and code.
 
 Here's where Redis stops being "just a dictionary" and starts being fun. Every value in Redis has a **type** (the kind of data it holds and the commands that work on it). There are five you need to know, and honestly they cover most of what you'll ever use.
 
-![Redis data types](/images/redis/data-types.png)
+![Redis data types](/images/redis/data-types.svg)
 
 Open `redis-cli` again and follow along. Typing the commands yourself beats reading them, I promise.
 
