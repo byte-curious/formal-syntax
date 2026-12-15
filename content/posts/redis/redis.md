@@ -1172,5 +1172,5 @@ So go build something. Cache a slow endpoint, rate-limit your side project, or m
 
 Thanks for reading. If this helped, share it with the friend who still thinks Redis is a type of dinosaur.
 
-*The complete code for this post is on GitHub: [link to your repo].*
+*The complete code for this post is on GitHub: [https://github.com/byte-curious/learning_redis].*
 
