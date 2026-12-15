@@ -439,7 +439,7 @@ Time to stop poking at `redis-cli` and write real code. We'll build one small **
 
 Here's the big picture before we write anything:
 
-![Mini project architecture](/images/redis/project-architecture.png)
+![Mini project architecture](/images/redis/project-architecture.svg)
 
 Every request passes through the rate limiter first, then reaches the feature it wants, and each feature keeps its data in its own Redis key.
 
@@ -640,7 +640,7 @@ Why bother? A buggy script stuck in a loop, someone guessing passwords, or a bot
 
 Here's the plan, called a **fixed window** (a time slot, like 10 seconds, with a request counter that resets when the slot ends):
 
-![Rate limiter flow](/images/redis/rate-limiter-flow.png)
+![Rate limiter flow](/images/redis/rate-limiter-flow.svg)
 
 1. Each client (identified by IP address) gets a counter key like `rate:{ip}`.
 2. Every request adds 1 to that counter.
@@ -943,7 +943,7 @@ Back in Section 1, I told you that data in RAM can vanish if the server crashes.
 
 The answer is **persistence** (saving your in-memory data to disk, so it can be loaded back after a restart or crash). Redis gives you two ways to do it, and you can use either one, both, or neither.
 
-![RDB vs AOF](/images/redis/rdb-vs-aof.png)
+![RDB vs AOF](/images/redis/rdb-vs-aof.svg)
 
 ### Option 1: RDB (snapshots)
 
