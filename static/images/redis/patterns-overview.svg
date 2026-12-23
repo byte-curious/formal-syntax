@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 430" width="1400" height="860" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#444"/>
+    </marker>
+  </defs>
+  <rect width="700" height="430" fill="#ffffff"/>
+
+  <rect x="20" y="190" width="100" height="60" rx="8" fill="#f1f3f5" stroke="#868e96" stroke-width="2"/>
+  <text x="70" y="226" text-anchor="middle" font-size="15" fill="#212529">Client</text>
+  <line x1="120" y1="220" x2="168" y2="220" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+
+  <rect x="170" y="30" width="250" height="385" rx="12" fill="#f8f9fa" stroke="#1c7ed6" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="295" y="55" text-anchor="middle" font-size="16" font-weight="bold" fill="#1c7ed6">Express API</text>
+
+  <rect x="190" y="70" width="210" height="65" rx="8" fill="#fff9db" stroke="#f08c00" stroke-width="2"/>
+  <text x="295" y="97" text-anchor="middle" font-size="15" font-weight="bold" fill="#212529">Rate limiter</text>
+  <text x="295" y="117" text-anchor="middle" font-size="13" fill="#495057">Sliding window</text>
+
+  <rect x="190" y="155" width="210" height="65" rx="8" fill="#ebfbee" stroke="#2b8a3e" stroke-width="2"/>
+  <text x="295" y="182" text-anchor="middle" font-size="15" font-weight="bold" fill="#212529">Session check</text>
+  <text x="295" y="202" text-anchor="middle" font-size="13" fill="#495057">Hash + TTL</text>
+
+  <rect x="190" y="240" width="210" height="65" rx="8" fill="#f3f0ff" stroke="#7048e8" stroke-width="2"/>
+  <text x="295" y="267" text-anchor="middle" font-size="15" font-weight="bold" fill="#212529">Idempotency</text>
+  <text x="295" y="287" text-anchor="middle" font-size="13" fill="#495057">SET NX + saved response</text>
+
+  <rect x="190" y="325" width="210" height="65" rx="8" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="2"/>
+  <text x="295" y="352" text-anchor="middle" font-size="15" font-weight="bold" fill="#212529">Distributed lock</text>
+  <text x="295" y="372" text-anchor="middle" font-size="13" fill="#495057">SET NX PX + Lua unlock</text>
+
+  <line x1="295" y1="135" x2="295" y2="153" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="295" y1="220" x2="295" y2="238" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="295" y1="305" x2="295" y2="323" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+
+  <rect x="520" y="30" width="160" height="385" rx="12" fill="#fff5f5" stroke="#d82c20" stroke-width="2"/>
+  <text x="600" y="55" text-anchor="middle" font-size="16" font-weight="bold" fill="#d82c20">Redis</text>
+
+  <rect x="535" y="82" width="130" height="40" rx="6" fill="#ffffff" stroke="#d82c20"/>
+  <text x="600" y="107" text-anchor="middle" font-size="13" fill="#212529">rate:{user}</text>
+  <rect x="535" y="167" width="130" height="40" rx="6" fill="#ffffff" stroke="#d82c20"/>
+  <text x="600" y="192" text-anchor="middle" font-size="13" fill="#212529">session:{id}</text>
+  <rect x="535" y="252" width="130" height="40" rx="6" fill="#ffffff" stroke="#d82c20"/>
+  <text x="600" y="277" text-anchor="middle" font-size="13" fill="#212529">idem:{key}</text>
+  <rect x="535" y="337" width="130" height="40" rx="6" fill="#ffffff" stroke="#d82c20"/>
+  <text x="600" y="362" text-anchor="middle" font-size="13" fill="#212529">lock:{resource}</text>
+
+  <line x1="400" y1="102" x2="533" y2="102" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="400" y1="187" x2="533" y2="187" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="400" y1="272" x2="533" y2="272" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="400" y1="357" x2="533" y2="357" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+</svg>
+
