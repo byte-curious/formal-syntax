@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 450" width="1400" height="900" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#444"/>
+    </marker>
+  </defs>
+  <rect width="700" height="450" fill="#ffffff"/>
+
+  <rect x="40" y="15" width="120" height="40" rx="8" fill="#f1f3f5" stroke="#868e96" stroke-width="2"/>
+  <text x="100" y="41" text-anchor="middle" font-size="15" font-weight="bold" fill="#212529">Browser</text>
+  <rect x="290" y="15" width="120" height="40" rx="8" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="2"/>
+  <text x="350" y="41" text-anchor="middle" font-size="15" font-weight="bold" fill="#212529">API</text>
+  <rect x="540" y="15" width="120" height="40" rx="8" fill="#fff5f5" stroke="#d82c20" stroke-width="2"/>
+  <text x="600" y="41" text-anchor="middle" font-size="15" font-weight="bold" fill="#212529">Redis</text>
+
+  <line x1="100" y1="55" x2="100" y2="435" stroke="#adb5bd" stroke-width="2" stroke-dasharray="5 4"/>
+  <line x1="350" y1="55" x2="350" y2="435" stroke="#adb5bd" stroke-width="2" stroke-dasharray="5 4"/>
+  <line x1="600" y1="55" x2="600" y2="435" stroke="#adb5bd" stroke-width="2" stroke-dasharray="5 4"/>
+
+  <text x="20" y="85" font-size="13" font-weight="bold" fill="#2b8a3e">LOGIN</text>
+
+  <line x1="105" y1="110" x2="345" y2="110" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="225" y="102" text-anchor="middle" font-size="13" fill="#212529">POST /login (email + password)</text>
+
+  <line x1="355" y1="150" x2="595" y2="150" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="475" y="142" text-anchor="middle" font-size="13" fill="#212529">HSET session:{id} + EXPIRE</text>
+
+  <line x1="345" y1="190" x2="105" y2="190" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="225" y="182" text-anchor="middle" font-size="13" fill="#212529">Set-Cookie: sid={id}</text>
+
+  <line x1="20" y1="222" x2="680" y2="222" stroke="#ced4da" stroke-width="1.5" stroke-dasharray="3 3"/>
+  <text x="20" y="245" font-size="13" font-weight="bold" fill="#1c7ed6">EVERY LATER REQUEST</text>
+
+  <line x1="105" y1="272" x2="345" y2="272" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="225" y="264" text-anchor="middle" font-size="13" fill="#212529">GET /profile (cookie sid)</text>
+
+  <line x1="355" y1="312" x2="595" y2="312" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="475" y="304" text-anchor="middle" font-size="13" fill="#212529">HGETALL session:{id}</text>
+
+  <line x1="595" y1="347" x2="355" y2="347" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="475" y="339" text-anchor="middle" font-size="13" fill="#212529">user data (or empty)</text>
+
+  <line x1="355" y1="382" x2="595" y2="382" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="475" y="374" text-anchor="middle" font-size="13" fill="#212529">EXPIRE (reset the timer)</text>
+
+  <line x1="345" y1="420" x2="105" y2="420" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="225" y="412" text-anchor="middle" font-size="13" fill="#212529">200 profile (or 401)</text>
+</svg>
