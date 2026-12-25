@@ -21,7 +21,7 @@ So in this post we'll build the patterns you'll actually reuse:
 4. **A sliding-window rate limiter:** the fairer, smarter upgrade of the fixed-window one.
 5. **Pipelining and Lua scripts:** doing more per trip to Redis, safely.
 
-![Overview of the patterns we will build](/images/redis/patterns-overview.svg)
+![Overview of the patterns we will build](/images/redis/redis-patterns/patterns-overview.svg)
 
 Every request in our demo API walks through these steps, and each step keeps its own small piece of data in Redis. By the end, you'll have a mini toolkit you can copy into your own projects.
 
@@ -90,7 +90,7 @@ Here's a fun fact about the web: **HTTP is stateless** (every request arrives li
 
 The fix is a **session** (a small record on the server that says "this visitor is Ada, and she's logged in"). The flow looks like this:
 
-![How a session works](/images/redis-patterns/session-flow.svg)
+![How a session works](/images/redis/redis-patterns/session-flow.svg)
 
 1. You log in. The server creates a long random **session ID** and saves your details in Redis under it.
 2. The server hands the ID to your browser inside a **cookie** (a tiny piece of data the browser automatically sends back with every request).
@@ -340,3 +340,224 @@ Sessions are only as safe as the way you set them up. Before shipping:
 You'll hear about **JWT** (JSON Web Token, a signed token that holds the user's data inside itself, so the server doesn't need to look anything up). It's popular, but it has a catch: once you hand one out, you can't easily cancel it before it expires. With Redis sessions, logging someone out or banning them is just a `DEL`. The price is one fast lookup per request, and for most apps that's a bargain.
 
 Sessions done. Now let's make sure two servers don't try to do the same job at the same time.
+
+## Pattern 2: Distributed locks
+
+Picture a single-person toilet with no lock on the door. It works great until two people arrive at the same time. Now imagine the toilet is a **report that must only be generated once**, and the two people are two of your servers.
+
+That's the problem a **distributed lock** solves. It's a "do not disturb" sign that lives in Redis, so every server can see it, no matter which machine put it up.
+
+### When do you actually need one?
+
+Whenever two workers must not do the same thing at the same time:
+
+- Generating a report, invoice, or email digest that should run **once**
+- Running a scheduled task (a **cron job**, a task that runs at set times) on several servers, where only one should win
+- Updating something where "read, think, write back" could overlap with another worker doing the same
+
+And when you *don't* need one: if a single atomic command does the job (`INCR`, `ZINCRBY`, `SET NX`), use that. If your database can enforce the rule (a **unique constraint**, meaning the database refuses duplicates), use that too. Locks are for the cases those can't cover.
+
+![How a lock works across two servers](/images/redis/redis-patterns/lock-lifecycle.svg)
+
+### Building the lock, one honest step at a time
+
+**Attempt 1: check, then set.** The obvious way:
+
+```js
+// ❌ Don't do this
+const taken = await redis.get("lock:report:42");
+if (!taken) {
+  await redis.set("lock:report:42", "locked");
+  // ...do the work
+}
+```
+
+You've seen this movie before. Two servers both run `GET`, both see nothing, both run `SET`, and both think they own the lock. That's a **race condition** (a bug where the result depends on who happens to be faster). The check and the set must be **one atomic step**.
+
+**Attempt 2: `SET ... NX`.** `NX` means "only set if the key does **N**ot e**X**ist". Check and set become one command:
+
+```
+127.0.0.1:6379> SET lock:report:42 "tokenA" NX
+OK
+127.0.0.1:6379> SET lock:report:42 "tokenB" NX
+(nil)
+```
+
+The first caller gets `OK`, and everyone after gets `(nil)`. That's our lock. But there's a trap: if server A crashes while holding it, the lock stays forever and the report can never be generated again.
+
+**Attempt 3: add an expiry.** `PX` sets the expiry in **milliseconds** (thousandths of a second). Now a crashed owner can't block the world:
+
+```
+127.0.0.1:6379> SET lock:report:42 "tokenA" NX PX 10000
+OK
+```
+
+This is a **lease** (a lock that comes with a built-in time limit, like a library book you must return). Ten seconds from now, Redis deletes the key by itself.
+
+**Attempt 4: release it safely.** Now the sneaky one. Here's the nightmare:
+
+1. A takes the lock (10 second lease) and starts working.
+2. A is slow. The 10 seconds pass and the lock expires.
+3. B takes the lock and starts working.
+4. A finally finishes and runs `DEL lock:report:42`... which deletes **B's lock**.
+5. C walks in, takes the lock, and now B and C are both working.
+
+The fix is a **token**: a unique random value that proves who owns the lock. Notice we've been writing `"tokenA"` as the value this whole time. On release, we only delete if the stored token matches ours. But "check, then delete" is again two steps, which means again a race. So we need Redis to do both in one atomic go, and that's a job for a Lua script.
+
+### A tiny taste of Lua
+
+**Lua** is a small, lightweight scripting language, and Redis has one built in. You hand Redis a short script, Redis runs it, and **nothing else can run in the middle of it** (same single-thread guarantee from the last post). In Section 5 we'll dig deeper, but this one is short enough to read right now:
+
+```lua
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+else
+  return 0
+end
+```
+
+In plain English: "If the lock's value equals my token, delete it. Otherwise do nothing." `KEYS` holds the key names we pass in, and `ARGV` holds extra values (our token).
+
+### The code
+
+Create `locks.js`:
+
+```js
+import { randomUUID } from "node:crypto";
+import { redis } from "./redis.js";
+
+// Teach ioredis our Lua script as a custom command called releaseLock
+redis.defineCommand("releaseLock", {
+  numberOfKeys: 1,
+  lua: `
+    if redis.call("GET", KEYS[1]) == ARGV[1] then
+      return redis.call("DEL", KEYS[1])
+    else
+      return 0
+    end
+  `,
+});
+
+const lockKey = (resource) => `lock:${resource}`;
+
+export async function acquireLock(resource, ttlMs) {
+  const token = randomUUID(); // proves "I am the owner"
+  const result = await redis.set(lockKey(resource), token, "PX", ttlMs, "NX");
+  return result === "OK" ? token : null; // null = someone else has it
+}
+
+export async function releaseLock(resource, token) {
+  const deleted = await redis.releaseLock(lockKey(resource), token);
+  return deleted === 1; // false = our lease already expired (or was taken over)
+}
+
+// The convenient way: run a function while holding the lock
+export async function withLock(resource, ttlMs, fn) {
+  const token = await acquireLock(resource, ttlMs);
+  if (!token) return { acquired: false };
+
+  try {
+    const value = await fn();
+    return { acquired: true, value };
+  } finally {
+    // finally = runs even if fn() throws, so we never leave a lock behind
+    await releaseLock(resource, token);
+  }
+}
+```
+
+Three details worth noticing:
+
+- `randomUUID()` gives a unique token every time, so two lock holders can never have the same one.
+- `try / finally` guarantees we release the lock even when the work crashes.
+- `releaseLock` returns `false` when the lease already expired. That's useful information: it means the job ran longer than we planned.
+
+### Using it
+
+Let's pretend report generation takes 3 seconds. Add this to `server.js`:
+
+```js
+import { withLock } from "./locks.js";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+app.post("/reports/:id/generate", requireAuth, async (req, res) => {
+  const { id } = req.params;
+
+  const result = await withLock(`report:${id}`, 10_000, async () => {
+    await sleep(3000); // pretend this is a heavy query + PDF creation
+    return { reportId: id, generatedAt: new Date().toISOString() };
+  });
+
+  if (!result.acquired) {
+    return res
+      .status(409) // 409 Conflict: "someone is already doing this"
+      .json({ error: `Report ${id} is already being generated` });
+  }
+
+  res.json({ status: "done", ...result.value });
+});
+```
+
+The lease is 10 seconds and the job takes 3, which leaves a comfortable safety margin.
+
+### Try it
+
+Make sure you're still logged in (the `cookies.txt` file from Section 1), then fire two requests at the same moment. The `&` runs a command in the background, and `wait` pauses until both finish:
+
+```bash
+curl -s -b cookies.txt -X POST localhost:3000/reports/42/generate &
+curl -s -b cookies.txt -X POST localhost:3000/reports/42/generate &
+wait
+```
+
+```
+{"error":"Report 42 is already being generated"}
+{"status":"done","reportId":"42","generatedAt":"2026-12-23T18:04:11.532Z"}
+```
+
+The loser gets its answer immediately. The winner finishes 3 seconds later. Your order may differ, since the two requests really are racing.
+
+While one is running, quickly peek inside Redis from another terminal:
+
+```
+127.0.0.1:6379> GET lock:report:42
+"3f6c1b2e-8d1a-4b57-9c0e-5a2f7d9e4c11"
+127.0.0.1:6379> PTTL lock:report:42
+(integer) 7140
+```
+
+`PTTL` is the millisecond version of `TTL`. About 7 seconds of lease left. A few seconds later, the key is gone.
+
+**Want proof it's truly distributed?** Change the last line of `server.js` to `app.listen(process.env.PORT || 3000, ...)`, start a second copy with `PORT=3001 node server.js`, and send one request to each port. The second one still gets a 409, because the lock lives in Redis, not inside either server.
+
+### Waiting instead of giving up
+
+Sometimes a 409 is the right answer. Other times you'd rather wait your turn. Here's a small helper that retries a few times:
+
+```js
+export async function acquireLockWithRetry(resource, ttlMs, { retries = 10, delayMs = 200 } = {}) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const token = await acquireLock(resource, ttlMs);
+    if (token) return token;
+
+    // Wait a little, plus a random bit so waiting servers don't all retry in sync
+    await new Promise((r) => setTimeout(r, delayMs + Math.random() * 100));
+  }
+  return null; // gave up
+}
+```
+
+The random bit is called **jitter** (a small random delay). Without it, five waiting servers wake up at the exact same moment and fight again, like people who all stand up when the train arrives.
+
+### The honest limits
+
+Locks look simple and they're quietly one of the trickiest things in backend work. Know where the edges are:
+
+- **If the work outlasts the lease**, two workers can overlap, exactly like the nightmare above (the token only saves you from deleting someone else's lock, not from the overlap itself). Pick a lease comfortably longer than your slowest run. For long jobs, **renew** the lease while working (extend the expiry on a timer).
+- **If the work is critical** (like moving money), a lock alone isn't enough. Make the operation safe on its own, with a database constraint or a **fencing token** (a number that increases with every lock grant, so the resource can reject writes from an older holder). The next section is built around this exact idea.
+- **Single Redis assumption:** our lock lives on one Redis server. If that server dies and a copy takes over before the lock was copied, two clients could hold the lock. For stronger guarantees there's an algorithm called **Redlock** (taking the lock on several independent Redis servers and requiring a majority). Libraries like `redlock` for Node implement it. Smart people still argue about when it's safe, so for money-level correctness, lean on your database too.
+
+For "don't generate this report twice" and "only one server runs this cron job", though, the simple lock we built is exactly right.
+
+Locks stop two workers from stepping on each other. But what about the *same* request arriving twice? That's next.
