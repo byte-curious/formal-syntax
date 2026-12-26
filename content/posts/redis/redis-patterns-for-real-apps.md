@@ -561,3 +561,230 @@ Locks look simple and they're quietly one of the trickiest things in backend wor
 For "don't generate this report twice" and "only one server runs this cron job", though, the simple lock we built is exactly right.
 
 Locks stop two workers from stepping on each other. But what about the *same* request arriving twice? That's next.
+
+## Pattern 3: Idempotency keys
+
+A lock stops two workers from running over each other *right now*. But it can't help with this: a customer taps **Pay**, the screen freezes, they tap again, and their phone also quietly retries in the background. Now there are three payment requests, spread over a few seconds, and by the time the third one arrives the first lock is long gone. Your customer just bought one hoodie three times. Congratulations, you've invented a very expensive hoodie.
+
+The fix has an intimidating name: **idempotency** (an operation is idempotent when doing it many times has the same effect as doing it once, like pressing an elevator button five times). Some requests already behave this way. Reading a page, or setting a profile name to "Ada", can be repeated safely. But a `POST /payments` creates something new every time, so we have to *make* it safe.
+
+### The idea
+
+1. The client creates a unique **idempotency key** (a random ID like `order-1001-pay`) for **one user action**, and sends it in a **header** (extra information attached to a request, outside the main data). It reuses the *same* key for every retry of that action.
+2. The server tries to claim that key in Redis. If it's the first to claim it, it does the work and **saves the response**.
+3. If the same key shows up again, the server doesn't do the work again. It just **replays** (sends back again) the saved response.
+
+![Idempotency flow](/images/redis/redis-patterns/idempotency-flow.png)
+
+The claiming step is the same trick as our lock: `SET ... NX`, one atomic command. Whoever wins does the work, and everyone else gets a polite answer instead.
+
+### Three details that matter
+
+- **Scope the key to the user.** We store it as `idem:{userId}:{clientKey}`, so one customer can never replay someone else's response by guessing a key.
+- **Store a fingerprint.** A **fingerprint** is a short hash (a scrambled, fixed-length summary) of the request: method, URL, and body. If someone reuses a key with a *different* request ("pay 499" and then "pay 9999" under the same key), that's a bug or an attack, and we answer with `422` instead of replaying the wrong thing.
+- **Two timers.** While a request is running, the key lives for just 60 seconds (a **processing lease**, like in the lock section). If the server crashes mid-way, the key frees itself and the client can retry. Once the response is saved, we keep it for 24 hours.
+
+### The code
+
+Create `idempotency.js`:
+
+```js
+import crypto from "node:crypto";
+import { redis } from "./redis.js";
+
+const PROCESSING_TTL_SECONDS = 60;       // how long a request may run before we assume it died
+const RESULT_TTL_SECONDS = 60 * 60 * 24; // how long we remember finished results (24h)
+
+export async function idempotency(req, res, next) {
+  const clientKey = req.get("Idempotency-Key");
+
+  if (!clientKey || !/^[\w-]{8,64}$/.test(clientKey)) {
+    return res.status(400).json({
+      error: "Send an Idempotency-Key header (8-64 letters, digits, - or _)",
+    });
+  }
+
+  // Scoped to the logged-in user (req.session comes from our Section 1 middleware)
+  const key = `idem:${req.session.userId}:${clientKey}`;
+
+  const fingerprint = crypto
+    .createHash("sha256")
+    .update(`${req.method} ${req.originalUrl} ${JSON.stringify(req.body ?? {})}`)
+    .digest("hex");
+
+  // Try to claim the key. Only ONE request in the world can win this.
+  const claimed = await redis.set(
+    key,
+    JSON.stringify({ status: "processing", fingerprint }),
+    "EX", PROCESSING_TTL_SECONDS,
+    "NX"
+  );
+
+  if (claimed !== "OK") {
+    // Someone already claimed it. Let's see what state it's in.
+    const raw = await redis.get(key);
+
+    if (!raw) {
+      // Expired in the tiny gap between our two commands. Ask the client to retry.
+      res.set("Retry-After", "1");
+      return res.status(409).json({ error: "Please retry" });
+    }
+
+    const saved = JSON.parse(raw);
+
+    if (saved.fingerprint !== fingerprint) {
+      return res.status(422).json({
+        error: "This Idempotency-Key was already used with a different request",
+      });
+    }
+
+    if (saved.status === "processing") {
+      res.set("Retry-After", "1");
+      return res.status(409).json({
+        error: "A request with this key is still being processed",
+      });
+    }
+
+    // Finished before: replay the exact same response
+    res.set("Idempotent-Replay", "true");
+    return res.status(saved.statusCode).json(saved.body);
+  }
+
+  // We won the claim, so we run the handler. We just need to catch its response.
+  const sendJson = res.json.bind(res);
+
+  res.json = (body) => {
+    const finish =
+      res.statusCode >= 500
+        ? redis.del(key) // server error: forget the key so the client can try again
+        : redis.set(
+            key,
+            JSON.stringify({ status: "done", fingerprint, statusCode: res.statusCode, body }),
+            "EX", RESULT_TTL_SECONDS
+          );
+
+    finish
+      .catch((err) => console.error("Idempotency save failed:", err.message))
+      .finally(() => sendJson(body)); // send only after saving
+    return res;
+  };
+
+  next();
+}
+```
+
+What's happening in the second half: we replace `res.json` with our own version (a trick called **wrapping**, where we add a step around an existing function). Before the response goes out, we save it to Redis. A `5xx` error (the server's fault) deletes the key instead, because a failed attempt shouldn't be locked in as "the answer".
+
+Now a demo route. Add it to `server.js`:
+
+```js
+import { idempotency } from "./idempotency.js";
+
+app.post("/payments", requireAuth, idempotency, async (req, res) => {
+  try {
+    const { amount } = req.body;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: "amount must be a positive number" });
+    }
+
+    await sleep(2000); // pretend we're talking to a payment provider
+
+    // INCR stands in for "actually charge the card". It counts every real charge.
+    const chargeNo = await redis.incr("demo:charges");
+    res.status(201).json({ chargeId: `ch_${chargeNo}`, amount, status: "succeeded" });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Payment failed" });
+  }
+});
+```
+
+Order matters: `requireAuth` runs first (so `req.session` exists), then `idempotency`, then the handler.
+
+### Try it
+
+Use your `cookies.txt` from Section 1. If your session expired, log in again. First, the double-tap. Two identical requests at the same moment:
+
+```bash
+curl -s -b cookies.txt -X POST localhost:3000/payments \
+  -H "Content-Type: application/json" -H "Idempotency-Key: order-1001-pay" \
+  -d '{"amount": 499}' &
+curl -s -b cookies.txt -X POST localhost:3000/payments \
+  -H "Content-Type: application/json" -H "Idempotency-Key: order-1001-pay" \
+  -d '{"amount": 499}' &
+wait
+```
+
+```
+{"error":"A request with this key is still being processed"}
+{"chargeId":"ch_1","amount":499,"status":"succeeded"}
+```
+
+One request charged the card, and the other was turned away. Now the **retry** that arrives after the first one finished. Same key, same body:
+
+```bash
+curl -si -b cookies.txt -X POST localhost:3000/payments \
+  -H "Content-Type: application/json" -H "Idempotency-Key: order-1001-pay" \
+  -d '{"amount": 499}'
+```
+
+```
+HTTP/1.1 201 Created
+Idempotent-Replay: true
+...
+{"chargeId":"ch_1","amount":499,"status":"succeeded"}
+```
+
+It came back instantly (no 2 second wait) with the **same** `ch_1`. Check how many times we really charged:
+
+```
+127.0.0.1:6379> GET demo:charges
+"1"
+```
+
+One charge, three requests. Now try reusing the key with a different amount:
+
+```bash
+curl -s -b cookies.txt -X POST localhost:3000/payments \
+  -H "Content-Type: application/json" -H "Idempotency-Key: order-1001-pay" \
+  -d '{"amount": 9999}'
+# {"error":"This Idempotency-Key was already used with a different request"}
+```
+
+And here's what Redis is holding:
+
+```
+127.0.0.1:6379> SCAN 0 MATCH idem:*
+1) "0"
+2) 1) "idem:1:order-1001-pay"
+127.0.0.1:6379> GET idem:1:order-1001-pay
+"{\"status\":\"done\",\"fingerprint\":\"9d1c...\",\"statusCode\":201,\"body\":{\"chargeId\":\"ch_1\",\"amount\":499,\"status\":\"succeeded\"}}"
+127.0.0.1:6379> TTL idem:1:order-1001-pay
+(integer) 86312
+```
+
+### How should clients pick the key?
+
+Generate **one key per user action**, not per HTTP attempt. When the user clicks Pay, the app creates a UUID (a random unique ID) and uses that same UUID for every retry of *that* click. A second, deliberate purchase gets a fresh key. In the browser that's just `crypto.randomUUID()`.
+
+### Lock vs idempotency key
+
+They look similar, so here's how I keep them apart:
+
+| | Distributed lock | Idempotency key |
+|---|---|---|
+| Question it answers | "Is someone doing this **right now**?" | "Have we **already done** this exact request?" |
+| Memory | Forgotten the moment the lock is released | Remembered for hours (with the result) |
+| Who decides | The server | The client sends the key |
+| Typical use | Cron jobs, report generation | Payments, orders, signups, emails |
+
+You can use both together: a lock keeps two *different* workers apart, and an idempotency key keeps *repeats of the same request* apart.
+
+### The honest limits
+
+- **A crash at the worst moment.** Imagine the card gets charged, and the server dies *before* the response is saved. After 60 seconds the processing lease expires, the client retries, and the card is charged again. Redis alone can't close that gap. For real money, pass the same idempotency key to the payment provider too (Stripe and most others accept one), and enforce uniqueness in your database as well.
+- **Our demo only wraps `res.json`.** Routes that answer with `res.send` or `res.sendStatus` bypass the saving step, so stick to `res.json` for idempotent routes, or extend the wrapper.
+- **Saved errors stick.** A `400` is saved and replayed too, so a client that fixes its mistake must use a **new** key. Some APIs save only successes, and both choices are valid. Just document yours.
+- **Memory.** 24 hours of saved responses adds up on a busy API. Keep response bodies small, or lower `RESULT_TTL_SECONDS`.
+
+Duplicate requests are handled. Next, we need to deal with the opposite problem: users who send *too many* requests on purpose.
