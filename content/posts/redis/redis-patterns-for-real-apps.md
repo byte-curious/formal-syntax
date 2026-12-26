@@ -963,4 +963,8 @@ No matter how many customers click at once, stock never goes negative.
 
 Keep scripts **short and fast**. Redis runs one thing at a time, so a slow script freezes everyone. Avoid loops over huge lists. Always pass key names through `KEYS` (not hard-coded inside the script), so Redis knows which keys you touch.
 
-This is the complete project from [Redis Patterns for Real Apps](https://formal-syntax.pages.dev/posts/redis/redis-patterns-for-real-apps/), with every file in one place. If you got lost somewhere along the way (it happens to the best of us), copy this, run it, and then go back and read the explanations.
+This is the complete project from [Redis Patterns for Real Apps](https://formal-syntax.pages.dev/posts/redis/redis-patterns-for-real-apps/), with every file in one place.
+
+**Want to explore or run the code?** I've collected all the code from the post in this [GitHub repository](https://github.com/byte-curious/formal-syntax/blob/main/content/posts/redis/redis-patterns-code.md).
+
+If you got lost somewhere along the way (it happens to the best of us), grab the code, run it, and then go back and read the explanations.
