@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 340" width="1400" height="680" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#444"/>
+    </marker>
+  </defs>
+  <rect width="700" height="340" fill="#ffffff"/>
+
+  <text x="20" y="25" font-size="16" font-weight="bold" fill="#c92a2a">One by one: 3 round trips</text>
+  <rect x="20" y="40" width="90" height="130" rx="8" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="2"/>
+  <text x="65" y="110" text-anchor="middle" font-size="15" fill="#212529">App</text>
+  <rect x="590" y="40" width="90" height="130" rx="8" fill="#fff5f5" stroke="#d82c20" stroke-width="2"/>
+  <text x="635" y="110" text-anchor="middle" font-size="15" fill="#212529">Redis</text>
+
+  <text x="350" y="58" text-anchor="middle" font-size="11" fill="#495057">GET a</text>
+  <line x1="112" y1="62" x2="588" y2="62" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="588" y1="76" x2="112" y2="76" stroke="#868e96" stroke-width="2" marker-end="url(#a)"/>
+  <text x="350" y="96" text-anchor="middle" font-size="11" fill="#495057">GET b</text>
+  <line x1="112" y1="100" x2="588" y2="100" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="588" y1="114" x2="112" y2="114" stroke="#868e96" stroke-width="2" marker-end="url(#a)"/>
+  <text x="350" y="134" text-anchor="middle" font-size="11" fill="#495057">GET c</text>
+  <line x1="112" y1="138" x2="588" y2="138" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="588" y1="152" x2="112" y2="152" stroke="#868e96" stroke-width="2" marker-end="url(#a)"/>
+
+  <line x1="20" y1="190" x2="680" y2="190" stroke="#ced4da" stroke-width="1.5"/>
+
+  <text x="20" y="215" font-size="16" font-weight="bold" fill="#2b8a3e">Pipeline: 1 round trip</text>
+  <rect x="20" y="230" width="90" height="80" rx="8" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="2"/>
+  <text x="65" y="275" text-anchor="middle" font-size="15" fill="#212529">App</text>
+  <rect x="590" y="230" width="90" height="80" rx="8" fill="#fff5f5" stroke="#d82c20" stroke-width="2"/>
+  <text x="635" y="275" text-anchor="middle" font-size="15" fill="#212529">Redis</text>
+
+  <text x="350" y="254" text-anchor="middle" font-size="11" fill="#495057">GET a, GET b, GET c (sent together)</text>
+  <line x1="112" y1="260" x2="588" y2="260" stroke="#444" stroke-width="2" marker-end="url(#a)"/>
+  <text x="350" y="292" text-anchor="middle" font-size="11" fill="#495057">3 answers (sent back together)</text>
+  <line x1="588" y1="298" x2="112" y2="298" stroke="#868e96" stroke-width="2" marker-end="url(#a)"/>
+</svg>

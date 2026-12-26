@@ -46,6 +46,8 @@ npm install express ioredis
 - **ioredis** is a client library (code that lets your app talk to a Redis server).
 - `type=module` lets us write modern `import` statements.
 
+One note: this post uses **Express 5**, which is what `npm install express` gives you today. Express 5 passes errors from `async` routes to the error handler for you. Express 4 doesn't, so one failed Redis call could crash your server.
+
 Two small files to start with. First, the Redis connection, `redis.js`:
 
 ```js
@@ -216,7 +218,7 @@ const users = {
 };
 
 app.post("/login", async (req, res) => {
-  const { email, password } = req.body;
+  const { email, password } = req.body ?? {};
   const user = users[email];
 
   if (!user || user.password !== password) {
@@ -364,7 +366,7 @@ And when you *don't* need one: if a single atomic command does the job (`INCR`, 
 **Attempt 1: check, then set.** The obvious way:
 
 ```js
-// ❌ Don't do this
+//  Don't do this
 const taken = await redis.get("lock:report:42");
 if (!taken) {
   await redis.set("lock:report:42", "locked");
@@ -406,7 +408,7 @@ The fix is a **token**: a unique random value that proves who owns the lock. Not
 
 ### A tiny taste of Lua
 
-**Lua** is a small, lightweight scripting language, and Redis has one built in. You hand Redis a short script, Redis runs it, and **nothing else can run in the middle of it** (same single-thread guarantee from the last post). In Section 5 we'll dig deeper, but this one is short enough to read right now:
+**Lua** is a small, lightweight scripting language, and Redis has one built in. You hand Redis a short script, Redis runs it, and **nothing else can run in the middle of it** (same single-thread guarantee from the last post). In Pattern 5 we'll dig deeper, but this one is short enough to read right now:
 
 ```lua
 if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -503,7 +505,7 @@ The lease is 10 seconds and the job takes 3, which leaves a comfortable safety m
 
 ### Try it
 
-Make sure you're still logged in (the `cookies.txt` file from Section 1), then fire two requests at the same moment. The `&` runs a command in the background, and `wait` pauses until both finish:
+Make sure you're still logged in (the `cookies.txt` file from Pattern 1), then fire two requests at the same moment. The `&` runs a command in the background, and `wait` pauses until both finish:
 
 ```bash
 curl -s -b cookies.txt -X POST localhost:3000/reports/42/generate &
@@ -555,7 +557,7 @@ The random bit is called **jitter** (a small random delay). Without it, five wai
 Locks look simple and they're quietly one of the trickiest things in backend work. Know where the edges are:
 
 - **If the work outlasts the lease**, two workers can overlap, exactly like the nightmare above (the token only saves you from deleting someone else's lock, not from the overlap itself). Pick a lease comfortably longer than your slowest run. For long jobs, **renew** the lease while working (extend the expiry on a timer).
-- **If the work is critical** (like moving money), a lock alone isn't enough. Make the operation safe on its own, with a database constraint or a **fencing token** (a number that increases with every lock grant, so the resource can reject writes from an older holder). The next section is built around this exact idea.
+- **If the work is critical** (like moving money), a lock alone isn't enough. Make the operation safe on its own, with a database constraint or a **fencing token** (a number that increases with every lock grant, so the resource can reject writes from an older holder). Fencing tokens deserve a post of their own, but the next pattern attacks a close cousin of the same problem: the same work being triggered twice.
 - **Single Redis assumption:** our lock lives on one Redis server. If that server dies and a copy takes over before the lock was copied, two clients could hold the lock. For stronger guarantees there's an algorithm called **Redlock** (taking the lock on several independent Redis servers and requiring a majority). Libraries like `redlock` for Node implement it. Smart people still argue about when it's safe, so for money-level correctness, lean on your database too.
 
 For "don't generate this report twice" and "only one server runs this cron job", though, the simple lock we built is exactly right.
@@ -574,7 +576,7 @@ The fix has an intimidating name: **idempotency** (an operation is idempotent wh
 2. The server tries to claim that key in Redis. If it's the first to claim it, it does the work and **saves the response**.
 3. If the same key shows up again, the server doesn't do the work again. It just **replays** (sends back again) the saved response.
 
-![Idempotency flow](/images/redis/redis-patterns/idempotency-flow.png)
+![Idempotency flow](/images/redis/redis-patterns/idempotency-flow.svg)
 
 The claiming step is the same trick as our lock: `SET ... NX`, one atomic command. Whoever wins does the work, and everyone else gets a polite answer instead.
 
@@ -604,7 +606,7 @@ export async function idempotency(req, res, next) {
     });
   }
 
-  // Scoped to the logged-in user (req.session comes from our Section 1 middleware)
+  // Scoped to the logged-in user (req.session comes from our Pattern 1 middleware)
   const key = `idem:${req.session.userId}:${clientKey}`;
 
   const fingerprint = crypto
@@ -682,7 +684,7 @@ import { idempotency } from "./idempotency.js";
 
 app.post("/payments", requireAuth, idempotency, async (req, res) => {
   try {
-    const { amount } = req.body;
+    const { amount } = req.body ?? {};
     if (!Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ error: "amount must be a positive number" });
     }
@@ -703,7 +705,7 @@ Order matters: `requireAuth` runs first (so `req.session` exists), then `idempot
 
 ### Try it
 
-Use your `cookies.txt` from Section 1. If your session expired, log in again. First, the double-tap. Two identical requests at the same moment:
+Use your `cookies.txt` from Pattern 1. If your session expired, log in again. First, the double-tap. Two identical requests at the same moment:
 
 ```bash
 curl -s -b cookies.txt -X POST localhost:3000/payments \
@@ -788,3 +790,177 @@ You can use both together: a lock keeps two *different* workers apart, and an id
 - **Memory.** 24 hours of saved responses adds up on a busy API. Keep response bodies small, or lower `RESULT_TTL_SECONDS`.
 
 Duplicate requests are handled. Next, we need to deal with the opposite problem: users who send *too many* requests on purpose.
+
+## Pattern 4: Sliding-window rate limiter
+
+Remember the weak spot of our rate limiter from the last post? A fixed window resets on a schedule, so a clever client can send 5 requests at second 8 and 5 more at second 12. That's 10 requests in about 4 seconds, and the limiter is happy the whole time.
+
+A **sliding window** fixes this by always asking one question: *"how many requests did this client make in the last 10 seconds?"* The window moves with the clock instead of snapping to fixed slots.
+
+![Fixed vs sliding window](/images/redis/redis-patterns/sliding-window.svg)
+
+### The idea
+
+We keep one **sorted set** per client. Each request is a member, and its **score** is the time it arrived. Then for every new request:
+
+1. Delete everything older than 10 seconds (`ZREMRANGEBYSCORE`).
+2. Count what's left (`ZCARD`).
+3. If the count is under the limit, add this request (`ZADD`). Otherwise, block it.
+
+Those are several steps that must happen as one, otherwise two simultaneous requests could both squeeze in under the limit. That's a job for a Lua script, and we met one back in the locks section. A script runs **atomically** (nothing else can run in the middle of it).
+
+### The code
+
+Create `slidingLimiter.js`:
+
+```js
+import { randomUUID } from "node:crypto";
+import { redis } from "./redis.js";
+
+// Tip: start the server with RATE_LIMIT=100 while you experiment with other routes
+const LIMIT = Number(process.env.RATE_LIMIT) || 5;
+const WINDOW_MS = 10_000;
+
+redis.defineCommand("slidingWindow", {
+  numberOfKeys: 1,
+  lua: `
+    -- Use Redis's own clock, so several servers can't disagree about the time
+    local t = redis.call("TIME")
+    local now = t[1] * 1000 + math.floor(t[2] / 1000)
+    local window, limit = tonumber(ARGV[1]), tonumber(ARGV[2])
+
+    redis.call("ZREMRANGEBYSCORE", KEYS[1], 0, now - window)
+    local count = redis.call("ZCARD", KEYS[1])
+
+    if count >= limit then
+      local oldest = redis.call("ZRANGE", KEYS[1], 0, 0, "WITHSCORES")
+      return {0, count, tonumber(oldest[2]) + window - now}
+    end
+
+    redis.call("ZADD", KEYS[1], now, ARGV[3])
+    redis.call("PEXPIRE", KEYS[1], window)
+    return {1, count + 1, 0}
+  `,
+});
+
+export async function slidingRateLimiter(req, res, next) {
+  try {
+    const [allowed, count, retryMs] = await redis.slidingWindow(
+      `rate:sliding:${req.ip}`, WINDOW_MS, LIMIT, randomUUID()
+    );
+
+    res.set("X-RateLimit-Limit", LIMIT);
+    res.set("X-RateLimit-Remaining", Math.max(0, LIMIT - count));
+
+    if (!allowed) {
+      res.set("Retry-After", Math.ceil(retryMs / 1000));
+      return res.status(429).json({ error: "Too many requests. Take a breath." });
+    }
+    next();
+  } catch (err) {
+    console.error("Rate limiter error:", err.message);
+    next(); // fail open, same choice as before
+  }
+}
+```
+
+A few notes:
+
+- Every member needs to be **unique**, or two requests in the same millisecond would count as one. That's why we pass `randomUUID()`.
+- When blocked, the script tells us how long until the *oldest* request leaves the window. That's the honest `Retry-After` value.
+- The key is `rate:sliding:{ip}`, not `rate:{ip}`, so it can't collide with the string key from the fixed-window version if you still have it in Redis.
+
+Plug it in **above your routes** in `server.js`, right after `cookieParser()`:
+
+```js
+import { slidingRateLimiter } from "./slidingLimiter.js";
+
+app.use(slidingRateLimiter);
+```
+
+One heads-up: this limiter guards **every** route. If you get a `429` while testing the earlier patterns, wait 10 seconds, or restart the server with `RATE_LIMIT=100 node server.js`.
+
+### Try it
+
+```bash
+for i in {1..7}; do curl -s -o /dev/null -w "request $i: %{http_code}\n" localhost:3000/health; done
+```
+
+```
+request 1: 200
+request 2: 200
+request 3: 200
+request 4: 200
+request 5: 200
+request 6: 429
+request 7: 429
+```
+
+Peek inside Redis. Each request is one entry with its timestamp as the score:
+
+```
+127.0.0.1:6379> ZRANGE "rate:sliding:::1" 0 -1 WITHSCORES
+```
+
+Wait 10 seconds and the old entries slide out of the window, so you're allowed in again. And unlike before, no clever timing trick can sneak past the limit.
+
+**The trade-off:** this version stores one entry per request, so it uses more memory than a single counter. For a limit of 5 or 100 per window, that's nothing. For a limit of a million, use the cheaper fixed-window counter and accept its quirks.
+
+## Pattern 5: Pipelining and Lua scripts
+
+Two quick tools to finish with. Both are about doing more with each trip to Redis.
+
+Put the snippets below in a throwaway file called `scratch.js`. Start it with `import { redis } from "./redis.js";`, end it with `await redis.quit();` (so the script can exit), and run it with `node scratch.js`.
+
+### Pipelining
+
+Every command you send makes a **round trip** (your app asks, Redis answers, and both wait for the network in between). Redis itself answers in microseconds, but 1,000 commands sent one at a time means 1,000 trips. It's like going to the supermarket once per item.
+
+**Pipelining** (sending many commands together and reading all the answers at once) fixes this:
+
+```js
+// Slow: 1,000 trips
+for (let i = 0; i < 1000; i++) await redis.incr("bench");
+
+// Fast: 1 trip
+const pipeline = redis.pipeline();
+for (let i = 0; i < 1000; i++) pipeline.incr("bench");
+const results = await pipeline.exec(); // [[null, 1], [null, 2], ...]
+```
+
+Wrap each version in `console.time()` and `console.timeEnd()` and run them yourself. On a Docker Redis on your own laptop, the gap is already visible. On a Redis server in another data center, it's dramatic.
+
+Two things to remember:
+
+- A pipeline is only about **speed**. Other clients' commands can still slip between yours. If you need "all or nothing", use `multi()` like we did for sessions.
+- Each result comes back as `[error, value]`, so check for errors per command instead of assuming everything worked.
+
+### Lua scripts
+
+We've already used two, one for unlocking and one for the sliding window. The rule of thumb is simple: **use a Lua script when you need to read something, decide, and then write, all without anyone interrupting.** Remember our hoodie? Here's a script that sells stock only if there's enough:
+
+```js
+redis.defineCommand("takeStock", {
+  numberOfKeys: 1,
+  lua: `
+    local stock = tonumber(redis.call("GET", KEYS[1]) or "0")
+    local want = tonumber(ARGV[1])
+    if stock >= want then
+      return redis.call("DECRBY", KEYS[1], want)
+    end
+    return -1
+  `,
+});
+
+await redis.set("stock:hoodie", 3);
+console.log(await redis.takeStock("stock:hoodie", 1)); // 2
+console.log(await redis.takeStock("stock:hoodie", 1)); // 1
+console.log(await redis.takeStock("stock:hoodie", 1)); // 0
+console.log(await redis.takeStock("stock:hoodie", 1)); // -1 (sold out)
+```
+
+No matter how many customers click at once, stock never goes negative.
+
+Keep scripts **short and fast**. Redis runs one thing at a time, so a slow script freezes everyone. Avoid loops over huge lists. Always pass key names through `KEYS` (not hard-coded inside the script), so Redis knows which keys you touch.
+
+That's the toolkit. If you want to see how all these files fit together in one working project, I've put the full code on a [separate page](/posts/redis/redis-patterns-code/). Copy it, break it, and make it yours.

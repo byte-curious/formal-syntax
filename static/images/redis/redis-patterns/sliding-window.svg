@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 330" width="1400" height="660" font-family="Arial, Helvetica, sans-serif">
+  <rect width="700" height="330" fill="#ffffff"/>
+  <text x="20" y="30" font-size="17" font-weight="bold" fill="#212529">Fixed vs sliding window (limit: 5 per 10 seconds)</text>
+
+  <text x="20" y="65" font-size="14" font-weight="bold" fill="#212529">Fixed window</text>
+  <rect x="40" y="78" width="310" height="60" fill="#e7f5ff"/>
+  <rect x="350" y="78" width="310" height="60" fill="#ebfbee"/>
+  <line x1="350" y1="78" x2="350" y2="138" stroke="#868e96" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <text x="48" y="94" font-size="12" fill="#495057">Window 1: 5 of 5 used</text>
+  <text x="358" y="94" font-size="12" fill="#495057">Window 2: 5 of 5 used</text>
+  <circle cx="292" cy="118" r="6" fill="#1c7ed6"/><circle cx="308" cy="118" r="6" fill="#1c7ed6"/>
+  <circle cx="322" cy="118" r="6" fill="#1c7ed6"/><circle cx="336" cy="118" r="6" fill="#1c7ed6"/>
+  <circle cx="346" cy="118" r="6" fill="#1c7ed6"/>
+  <circle cx="358" cy="118" r="6" fill="#1c7ed6"/><circle cx="370" cy="118" r="6" fill="#1c7ed6"/>
+  <circle cx="382" cy="118" r="6" fill="#1c7ed6"/><circle cx="394" cy="118" r="6" fill="#1c7ed6"/>
+  <circle cx="404" cy="118" r="6" fill="#1c7ed6"/>
+  <text x="420" y="122" font-size="13" font-weight="bold" fill="#c92a2a">← 10 requests in ~4s, all allowed</text>
+  <line x1="40" y1="138" x2="660" y2="138" stroke="#444" stroke-width="2"/>
+  <text x="40" y="156" text-anchor="middle" font-size="12" fill="#495057">0s</text>
+  <text x="350" y="156" text-anchor="middle" font-size="12" fill="#495057">10s</text>
+  <text x="660" y="156" text-anchor="middle" font-size="12" fill="#495057">20s</text>
+
+  <text x="20" y="215" font-size="14" font-weight="bold" fill="#212529">Sliding window</text>
+  <rect x="102" y="228" width="310" height="60" fill="#fff9db" stroke="#f08c00" stroke-width="2" stroke-dasharray="5 3"/>
+  <text x="110" y="244" font-size="12" fill="#495057">Last 10 seconds: 5 of 5 used</text>
+  <circle cx="292" cy="268" r="6" fill="#1c7ed6"/><circle cx="308" cy="268" r="6" fill="#1c7ed6"/>
+  <circle cx="322" cy="268" r="6" fill="#1c7ed6"/><circle cx="336" cy="268" r="6" fill="#1c7ed6"/>
+  <circle cx="346" cy="268" r="6" fill="#1c7ed6"/>
+  <circle cx="358" cy="268" r="6" fill="#c92a2a"/><circle cx="370" cy="268" r="6" fill="#c92a2a"/>
+  <circle cx="382" cy="268" r="6" fill="#c92a2a"/><circle cx="394" cy="268" r="6" fill="#c92a2a"/>
+  <circle cx="404" cy="268" r="6" fill="#c92a2a"/>
+  <text x="420" y="272" font-size="13" font-weight="bold" fill="#c92a2a">← 6th request blocked (429)</text>
+  <line x1="40" y1="288" x2="660" y2="288" stroke="#444" stroke-width="2"/>
+  <text x="40" y="306" text-anchor="middle" font-size="12" fill="#495057">0s</text>
+  <text x="350" y="306" text-anchor="middle" font-size="12" fill="#495057">10s</text>
+  <text x="660" y="306" text-anchor="middle" font-size="12" fill="#495057">20s</text>
+</svg>
